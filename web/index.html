@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>验证码查询</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --card: #1a1d24;
+    --card2: #22262f;
+    --line: #2d323c;
+    --text: #e8eaed;
+    --muted: #9aa0ab;
+    --accent: #7c5cff;
+    --green: #27c96b;
+    --red: #ff5c6c;
+    --amber: #ffb02e;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+    padding: 16px;
+    font-size: 16px;
+  }
+  .wrap { max-width: 480px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 8px 0 16px; font-weight: 600; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  textarea, input {
+    width: 100%;
+    background: var(--card2);
+    border: 1px solid var(--line);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 12px;
+    font-size: 15px;
+    font-family: inherit;
+    resize: vertical;
+  }
+  textarea { min-height: 72px; word-break: break-all; }
+  .row { display: flex; gap: 10px; margin-top: 12px; }
+  button {
+    flex: 1;
+    border: none;
+    border-radius: 10px;
+    padding: 13px;
+    font-size: 15px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--accent);
+    cursor: pointer;
+  }
+  button:active { opacity: .85; }
+  button.ghost { background: var(--card2); border: 1px solid var(--line); color: var(--text); }
+  button.on { background: var(--green); }
+  .code-box {
+    text-align: center;
+    padding: 26px 16px;
+  }
+  .code-label { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+  .code {
+    font-size: 44px;
+    font-weight: 700;
+    letter-spacing: 4px;
+    font-variant-numeric: tabular-nums;
+    word-break: break-all;
+    line-height: 1.2;
+  }
+  .code.empty { font-size: 20px; color: var(--muted); letter-spacing: 0; font-weight: 500; }
+  .status { margin-top: 12px; font-size: 14px; }
+  .pill {
+    display: inline-block;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .pill.ok { background: rgba(39,201,107,.15); color: var(--green); }
+  .pill.wait { background: rgba(255,176,46,.15); color: var(--amber); }
+  .pill.err { background: rgba(255,92,108,.15); color: var(--red); }
+  .meta { margin-top: 14px; font-size: 13px; color: var(--muted); line-height: 1.8; }
+  .meta b { color: var(--text); font-weight: 500; }
+  .raw {
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--muted);
+    background: var(--card2);
+    border-radius: 8px;
+    padding: 10px;
+    word-break: break-all;
+    display: none;
+  }
+  .toggle-raw { font-size: 12px; color: var(--accent); margin-top: 8px; cursor: pointer; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.6; }
+  .copied { color: var(--green); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>📩 验证码查询</h1>
+
+  <div class="card">
+    <label>API 链接（粘贴完整链接，或只填 token）</label>
+    <textarea id="api" placeholder="https://api.sms8.net/api/record?token=xxxx"></textarea>
+    <div class="row">
+      <button id="query">查询</button>
+      <button id="auto" class="ghost">自动刷新</button>
+    </div>
+    <div class="hint">自动刷新每 5 秒查一次。短信只保留 5 分钟，收到验证码后请尽快使用。</div>
+  </div>
+
+  <div class="card">
+    <div class="code-box">
+      <div class="code-label">验证码</div>
+      <div id="code" class="code empty">尚未查询</div>
+    </div>
+    <div style="text-align:center">
+      <span id="pill" class="pill wait" style="display:none">等待中</span>
+    </div>
+    <div id="meta" class="meta"></div>
+    <div id="toggleRaw" class="toggle-raw" style="display:none">查看原始返回 ▾</div>
+    <div id="raw" class="raw"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const apiInput = $('api');
+  const codeEl = $('code');
+  const pillEl = $('pill');
+  const metaEl = $('meta');
+  const rawEl = $('raw');
+  const toggleRaw = $('toggleRaw');
+
+  // 记住上次填的链接
+  apiInput.value = localStorage.getItem('smsApi') || '';
+
+  let timer = null;
+
+  function buildUrl(input) {
+    input = input.trim();
+    if (!input) return null;
+    // 只填了 token
+    if (!/^https?:\/\//i.test(input) && !input.includes('?')) {
+      return 'https://api.sms8.net/api/record?token=' + encodeURIComponent(input);
+    }
+    return input;
+  }
+
+  function setPill(text, cls) {
+    pillEl.textContent = text;
+    pillEl.className = 'pill ' + cls;
+    pillEl.style.display = 'inline-block';
+  }
+
+  function showCode(code) {
+    if (code) {
+      codeEl.textContent = code;
+      codeEl.className = 'code';
+    } else {
+      codeEl.textContent = '暂无验证码';
+      codeEl.className = 'code empty';
+    }
+  }
+
+  async function query() {
+    const url = buildUrl(apiInput.value);
+    if (!url) { alert('请先填写 API 链接或 token'); return; }
+    localStorage.setItem('smsApi', apiInput.value.trim());
+
+    setPill('查询中…', 'wait');
+    // 如果页面是由服务器(server.js)提供的，走后端代理避免跨域；file:// 打开则直连
+    const isServed = location.protocol === 'http:' || location.protocol === 'https:';
+    const reqUrl = isServed ? ('/proxy?url=' + encodeURIComponent(url)) : url;
+    try {
+      const res = await fetch(reqUrl, { cache: 'no-store' });
+      const text = await res.text();
+      let json;
+      try { json = JSON.parse(text); } catch (e) {
+        throw new Error('返回不是 JSON：' + text.slice(0, 120));
+      }
+      render(json, text);
+    } catch (err) {
+      setPill('请求失败', 'err');
+      metaEl.innerHTML = '';
+      const msg = String(err.message || err);
+      if (/Failed to fetch|NetworkError|CORS/i.test(msg)) {
+        showCode('');
+        metaEl.innerHTML = '⚠️ 浏览器跨域（CORS）被拦截，无法直接请求。<br>需要用后端代理，见下方说明。';
+      } else {
+        showCode('');
+        metaEl.textContent = msg;
+      }
+    }
+  }
+
+  function render(json, text) {
+    const data = json.data || {};
+    const code = data.code || '';
+    showCode(code);
+
+    if (code) {
+      setPill('收到验证码', 'ok');
+    } else if (json.code === 0) {
+      setPill('暂无验证码', 'wait');
+    } else {
+      setPill(json.msg || '返回异常', 'err');
+    }
+
+    let html = '';
+    if (json.msg) html += `状态：<b>${esc(json.msg)}</b><br>`;
+    if (data.code_time) html += `收码时间：<b>${esc(data.code_time)}</b><br>`;
+    if (data.expired_date) html += `号码到期：<b>${esc(data.expired_date)}</b><br>`;
+    html += `更新于：<b>${new Date().toLocaleTimeString()}</b>`;
+    metaEl.innerHTML = html;
+
+    rawEl.textContent = text;
+    toggleRaw.style.display = 'block';
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  }
+
+  function toggleAuto() {
+    const btn = $('auto');
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+      btn.classList.remove('on');
+      btn.textContent = '自动刷新';
+    } else {
+      query();
+      timer = setInterval(query, 5000);
+      btn.classList.add('on');
+      btn.textContent = '停止刷新 ●';
+    }
+  }
+
+  $('query').addEventListener('click', query);
+  $('auto').addEventListener('click', toggleAuto);
+  codeEl.addEventListener('click', () => {
+    const c = codeEl.className.includes('empty') ? '' : codeEl.textContent;
+    if (!c) return;
+    navigator.clipboard?.writeText(c);
+    const old = codeEl.textContent;
+    codeEl.textContent = '已复制 ✓';
+    codeEl.classList.add('copied');
+    setTimeout(() => { codeEl.textContent = old; codeEl.classList.remove('copied'); }, 800);
+  });
+  toggleRaw.addEventListener('click', () => {
+    const open = rawEl.style.display === 'block';
+    rawEl.style.display = open ? 'none' : 'block';
+    toggleRaw.textContent = open ? '查看原始返回 ▾' : '收起原始返回 ▴';
+  });
+})();
+</script>
+</body>
+</html>
