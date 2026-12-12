@@ -51,6 +51,32 @@ export default {
       return json({ items });
     }
 
+    // ===== 顾客端（公开，只返回验证码，绝不含原始 url/token）=====
+    // 顾客取码接口
+    if (url.pathname.startsWith("/c/")) {
+      const id = url.pathname.slice(3);
+      const raw = await env.LINKS.get(id);
+      if (!raw) return json({ error: "not found" }, 404);
+      const item = JSON.parse(raw);
+      try {
+        const r = await fetch(resolveUrl(item.url), { cf: { cacheTtl: 0 } });
+        const j = await r.json();
+        const d = (j && j.data) || {};
+        // 只透出验证码相关字段，不含任何 url/token
+        return json({ code: j && j.code, msg: j && j.msg, data: { code: d.code || "", code_time: d.code_time || "", expired_date: d.expired_date || "" } });
+      } catch (e) {
+        return json({ error: "upstream" }, 502);
+      }
+    }
+    // 顾客查看页（单个号码）
+    if (url.pathname.startsWith("/v/")) {
+      const id = url.pathname.slice(3);
+      const raw = await env.LINKS.get(id);
+      if (!raw) return html("<!DOCTYPE html><meta charset=utf-8><body style='font-family:sans-serif;text-align:center;margin-top:60px;color:#666'>链接无效或已失效</body>", 404);
+      const item = JSON.parse(raw);
+      return html(viewPage(id, item.label));
+    }
+
     // 添加一个链接
     if (url.pathname === "/add" && request.method === "POST") {
       if (!authed) return json({ error: "unauthorized" }, 401);
@@ -90,6 +116,69 @@ function html(s, status = 200) {
   return new Response(s, { status, headers: { "content-type": "text/html; charset=utf-8" } });
 }
 
+// 顾客查看页：只显示一个号码的验证码，不含任何 url/token
+function viewPage(id, label) {
+  const safeLabel = String(label || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  return `<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>验证码</title>
+<style>
+  :root{--bg:#0f1115;--card:#1a1d24;--line:#2d323c;--text:#e8eaed;--muted:#9aa0ab;--green:#27c96b;--red:#ff5c6c;--amber:#ffb02e}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",Roboto,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:30px 20px;width:100%;max-width:420px;text-align:center}
+  .label{font-size:15px;color:var(--muted);margin-bottom:4px}
+  .tip{font-size:12px;color:var(--muted);margin-bottom:20px}
+  .code{font-size:52px;font-weight:700;letter-spacing:5px;font-variant-numeric:tabular-nums;word-break:break-all;line-height:1.2;padding:8px 0;cursor:pointer}
+  .code.empty{font-size:20px;color:var(--muted);letter-spacing:0;font-weight:500;cursor:default}
+  .code.copied{color:var(--green)}
+  .pill{display:inline-block;margin-top:10px;padding:4px 12px;border-radius:999px;font-size:13px;font-weight:600}
+  .pill.ok{background:rgba(39,201,107,.15);color:var(--green)}
+  .pill.wait{background:rgba(255,176,46,.15);color:var(--amber)}
+  .pill.err{background:rgba(255,92,108,.15);color:var(--red)}
+  .meta{margin-top:16px;font-size:13px;color:var(--muted);line-height:1.7}
+</style></head>
+<body>
+<div class="card">
+  <div class="label">${safeLabel}</div>
+  <div class="tip">页面自动刷新 · 点验证码可复制</div>
+  <div id="code" class="code empty">加载中…</div>
+  <div><span id="pill" class="pill wait">等待中</span></div>
+  <div id="meta" class="meta"></div>
+</div>
+<script>
+(function(){
+  var ID=${JSON.stringify(id)};
+  var codeEl=document.getElementById('code'),pillEl=document.getElementById('pill'),metaEl=document.getElementById('meta');
+  function esc(s){return String(s).replace(/[&<>]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;'}[c]})}
+  async function q(){
+    try{
+      var r=await fetch('/c/'+ID,{cache:'no-store'}); var j=await r.json();
+      if(j.error){pillEl.textContent='暂时无法获取';pillEl.className='pill err';return}
+      var d=j.data||{},c=d.code||'';
+      if(c){codeEl.textContent=c;codeEl.className='code';pillEl.textContent='已收到验证码';pillEl.className='pill ok';}
+      else{codeEl.textContent='等待验证码…';codeEl.className='code empty';pillEl.textContent='等待中';pillEl.className='pill wait';}
+      var h='';
+      if(d.code_time)h+='收码时间：'+esc(d.code_time)+'<br>';
+      if(d.expired_date)h+='有效期至：'+esc(d.expired_date)+'<br>';
+      h+='更新于 '+new Date().toLocaleTimeString();
+      metaEl.innerHTML=h;
+    }catch(e){pillEl.textContent='网络错误';pillEl.className='pill err';}
+  }
+  codeEl.addEventListener('click',function(){
+    if(codeEl.className.indexOf('empty')>-1)return;
+    var t=codeEl.textContent;navigator.clipboard&&navigator.clipboard.writeText(t);
+    codeEl.textContent='已复制 ✓';codeEl.classList.add('copied');
+    setTimeout(function(){codeEl.textContent=t;codeEl.classList.remove('copied')},800);
+  });
+  q();setInterval(q,5000);
+})();
+</script>
+</body></html>`;
+}
+
 const SETUP_PAGE = '<!DOCTYPE html><meta charset="utf-8"><body style="font-family:-apple-system,sans-serif;max-width:560px;margin:40px auto;padding:0 16px;line-height:1.7;color:#222">'
   + '<h2>⚙️ 还差一步：绑定 KV 存储</h2>'
   + '<p>这个后台需要一个 KV 数据库来保存你的链接。请在 Cloudflare：</p>'
@@ -124,6 +213,8 @@ const PAGE = `<!DOCTYPE html>
   .code.empty{font-size:16px;color:var(--muted);letter-spacing:0;font-weight:500}
   .code.copied{color:var(--green)}
   .sub{display:flex;align-items:center;justify-content:space-between;margin-top:6px;font-size:12px;color:var(--muted)}
+  .linkrow{display:flex;align-items:center;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+  .lk{flex:1;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600}
   .pill.ok{background:rgba(39,201,107,.15);color:var(--green)}
   .pill.wait{background:rgba(255,176,46,.15);color:var(--amber)}
@@ -196,13 +287,24 @@ const PAGE = `<!DOCTYPE html>
         '<button class="btn danger sm" data-del="'+it.id+'">删除</button></div>'+
         '<div class="code empty" id="code-'+it.id+'">…</div>'+
         '<div class="sub"><span class="pill wait" id="pill-'+it.id+'">查询中</span>'+
-        '<span id="meta-'+it.id+'"></span></div>';
+        '<span id="meta-'+it.id+'"></span></div>'+
+        '<div class="linkrow"><span class="lk" id="lk-'+it.id+'">'+location.origin+'/v/'+it.id+'</span>'+
+        '<button class="btn ghost sm" data-copy="'+it.id+'">复制顾客链接</button></div>';
       listEl.appendChild(card);
       poll(it.id);
       timers[it.id]=setInterval(function(){poll(it.id)},5000);
     });
     listEl.querySelectorAll('[data-del]').forEach(function(b){
       b.addEventListener('click',function(){ del(b.getAttribute('data-del')); });
+    });
+    listEl.querySelectorAll('[data-copy]').forEach(function(b){
+      b.addEventListener('click',function(){
+        var id=b.getAttribute('data-copy');
+        var link=location.origin+'/v/'+id;
+        navigator.clipboard&&navigator.clipboard.writeText(link);
+        var old=b.textContent; b.textContent='已复制 ✓';
+        setTimeout(function(){b.textContent=old},900);
+      });
     });
     listEl.querySelectorAll('.code').forEach(function(c){
       c.addEventListener('click',function(){
