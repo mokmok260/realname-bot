@@ -45,7 +45,7 @@ export default {
       const items = [];
       for (const k of res.keys) {
         const raw = await env.LINKS.get(k.name);
-        if (raw) { const o = JSON.parse(raw); items.push({ id: k.name, label: o.label }); }
+        if (raw) { const o = JSON.parse(raw); items.push({ id: k.name, label: o.label, phone: o.phone || "" }); }
       }
       items.sort((a, b) => a.label.localeCompare(b.label, "zh"));
       return json({ items });
@@ -74,7 +74,7 @@ export default {
       const raw = await env.LINKS.get(id);
       if (!raw) return html("<!DOCTYPE html><meta charset=utf-8><body style='font-family:sans-serif;text-align:center;margin-top:60px;color:#666'>链接无效或已失效</body>", 404);
       const item = JSON.parse(raw);
-      return html(viewPage(id, item.label));
+      return html(viewPage(id, item.label, item.phone || ""));
     }
 
     // 添加一个链接
@@ -82,10 +82,17 @@ export default {
       if (!authed) return json({ error: "unauthorized" }, 401);
       const form = await request.formData();
       const label = (form.get("label") || "").toString().trim();
-      const link = (form.get("url") || "").toString().trim();
+      let phone = (form.get("phone") || "").toString().trim();
+      let link = (form.get("url") || "").toString().trim();
       if (!link) return json({ error: "链接不能为空" }, 400);
+      // sms8 链接格式：+447402047169----https://api.sms8.net/...  自动拆出号码和链接
+      if (link.includes("----")) {
+        const parts = link.split("----");
+        if (!phone) phone = parts[0].trim();
+        link = parts.slice(1).join("----").trim();
+      }
       const id = crypto.randomUUID().replace(/-/g, "").slice(0, 10);
-      await env.LINKS.put(id, JSON.stringify({ label: label || ("号码" + id), url: link, created: Date.now() }));
+      await env.LINKS.put(id, JSON.stringify({ label: label || ("号码" + id), phone, url: link, created: Date.now() }));
       return json({ ok: true, id });
     }
 
@@ -117,8 +124,10 @@ function html(s, status = 200) {
 }
 
 // 顾客查看页：只显示一个号码的验证码，不含任何 url/token
-function viewPage(id, label) {
-  const safeLabel = String(label || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function viewPage(id, label, phone) {
+  const esc0 = s => String(s || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const safeLabel = esc0(label);
+  const safePhone = esc0(phone);
   return `<!DOCTYPE html>
 <html lang="zh-CN"><head>
 <meta charset="UTF-8">
@@ -130,6 +139,8 @@ function viewPage(id, label) {
   body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",Roboto,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:30px 20px;width:100%;max-width:420px;text-align:center}
   .label{font-size:15px;color:var(--muted);margin-bottom:4px}
+  .phone{font-size:22px;font-weight:700;letter-spacing:1px;margin:2px 0 4px;cursor:pointer}
+  .phone.copied{color:var(--green)}
   .tip{font-size:12px;color:var(--muted);margin-bottom:20px}
   .code{font-size:52px;font-weight:700;letter-spacing:5px;font-variant-numeric:tabular-nums;word-break:break-all;line-height:1.2;padding:8px 0;cursor:pointer}
   .code.empty{font-size:20px;color:var(--muted);letter-spacing:0;font-weight:500;cursor:default}
@@ -143,7 +154,8 @@ function viewPage(id, label) {
 <body>
 <div class="card">
   <div class="label">${safeLabel}</div>
-  <div class="tip">页面自动刷新 · 点验证码可复制</div>
+  ${safePhone ? `<div class="phone" id="phone" title="点击复制号码">${safePhone}</div>` : ""}
+  <div class="tip">页面自动刷新 · 点号码/验证码可复制</div>
   <div id="code" class="code empty">加载中…</div>
   <div><span id="pill" class="pill wait">等待中</span></div>
   <div id="meta" class="meta"></div>
@@ -172,6 +184,12 @@ function viewPage(id, label) {
     var t=codeEl.textContent;navigator.clipboard&&navigator.clipboard.writeText(t);
     codeEl.textContent='已复制 ✓';codeEl.classList.add('copied');
     setTimeout(function(){codeEl.textContent=t;codeEl.classList.remove('copied')},800);
+  });
+  var phoneEl=document.getElementById('phone');
+  if(phoneEl)phoneEl.addEventListener('click',function(){
+    var t=phoneEl.textContent;navigator.clipboard&&navigator.clipboard.writeText(t);
+    phoneEl.textContent='已复制 ✓';phoneEl.classList.add('copied');
+    setTimeout(function(){phoneEl.textContent=t;phoneEl.classList.remove('copied')},800);
   });
   q();setInterval(q,5000);
 })();
@@ -209,6 +227,7 @@ const PAGE = `<!DOCTYPE html>
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
   .num-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
   .num-label{font-size:15px;font-weight:600}
+  .num-phone{font-size:15px;font-weight:600;color:var(--accent);letter-spacing:.5px;margin:2px 0 4px}
   .code{font-size:34px;font-weight:700;letter-spacing:3px;font-variant-numeric:tabular-nums;word-break:break-all;line-height:1.2;text-align:center;padding:6px 0}
   .code.empty{font-size:16px;color:var(--muted);letter-spacing:0;font-weight:500}
   .code.copied{color:var(--green)}
@@ -236,8 +255,10 @@ const PAGE = `<!DOCTYPE html>
   <div id="addbox" class="card addbox hide">
     <label>备注（方便你区分，比如 "英国号1"）</label>
     <input id="f-label" placeholder="备注名（选填）">
+    <label>手机号（选填，粘带 ---- 的链接会自动识别）</label>
+    <input id="f-phone" placeholder="+447402047169">
     <label>API 链接（粘贴完整链接，或只填 token）</label>
-    <input id="f-url" placeholder="https://api.sms8.net/api/record?token=xxxx">
+    <input id="f-url" placeholder="+44...----https://api.sms8.net/...  或直接粘链接">
     <div style="display:flex;gap:10px;margin-top:12px">
       <button id="save" class="btn">保存</button>
       <button id="cancel" class="btn ghost">取消</button>
@@ -285,6 +306,7 @@ const PAGE = `<!DOCTYPE html>
       card.innerHTML=
         '<div class="num-head"><span class="num-label">'+esc(it.label)+'</span>'+
         '<button class="btn danger sm" data-del="'+it.id+'">删除</button></div>'+
+        (it.phone?'<div class="num-phone">'+esc(it.phone)+'</div>':'')+
         '<div class="code empty" id="code-'+it.id+'">…</div>'+
         '<div class="sub"><span class="pill wait" id="pill-'+it.id+'">查询中</span>'+
         '<span id="meta-'+it.id+'"></span></div>'+
@@ -342,12 +364,13 @@ const PAGE = `<!DOCTYPE html>
   document.getElementById('cancel').addEventListener('click',function(){addbox.classList.add('hide')});
   document.getElementById('save').addEventListener('click',async function(){
     var label=document.getElementById('f-label').value;
+    var phone=document.getElementById('f-phone').value.trim();
     var urlv=document.getElementById('f-url').value.trim();
     if(!urlv){alert('请粘贴 API 链接或 token');return}
-    var fd=new FormData(); fd.append('label',label); fd.append('url',urlv);
+    var fd=new FormData(); fd.append('label',label); fd.append('phone',phone); fd.append('url',urlv);
     var r=await fetch(api('/add'),{method:'POST',body:fd});
     var j=await r.json();
-    if(j.ok){document.getElementById('f-label').value='';document.getElementById('f-url').value='';addbox.classList.add('hide');loadList();}
+    if(j.ok){document.getElementById('f-label').value='';document.getElementById('f-phone').value='';document.getElementById('f-url').value='';addbox.classList.add('hide');loadList();}
     else alert(j.error||'保存失败');
   });
 
