@@ -45,7 +45,7 @@ export default {
       const items = [];
       for (const k of res.keys) {
         const raw = await env.LINKS.get(k.name);
-        if (raw) { const o = JSON.parse(raw); items.push({ id: k.name, label: o.label, phone: o.phone || "" }); }
+        if (raw) { const o = JSON.parse(raw); items.push({ id: k.name, label: o.label, phone: o.phone || "", expire: o.expire || "", expired: isExpired(o.expire) }); }
       }
       items.sort((a, b) => a.label.localeCompare(b.label, "zh"));
       return json({ items });
@@ -58,6 +58,7 @@ export default {
       const raw = await env.LINKS.get(id);
       if (!raw) return json({ error: "not found" }, 404);
       const item = JSON.parse(raw);
+      if (isExpired(item.expire)) return json({ expired: true });
       try {
         const r = await fetch(resolveUrl(item.url), { cf: { cacheTtl: 0 } });
         const j = await r.json();
@@ -74,7 +75,7 @@ export default {
       const raw = await env.LINKS.get(id);
       if (!raw) return html("<!DOCTYPE html><meta charset=utf-8><body style='font-family:sans-serif;text-align:center;margin-top:60px;color:#666'>链接无效或已失效</body>", 404);
       const item = JSON.parse(raw);
-      return html(viewPage(id, item.label, item.phone || ""));
+      return html(viewPage(id, item.label, item.phone || "", item.expire || ""));
     }
 
     // 添加一个链接
@@ -84,6 +85,7 @@ export default {
       const label = (form.get("label") || "").toString().trim();
       let phone = (form.get("phone") || "").toString().trim();
       let link = (form.get("url") || "").toString().trim();
+      const expire = (form.get("expire") || "").toString().trim(); // YYYY-MM-DD，到期后顾客链接失效；空=永久
       if (!link) return json({ error: "链接不能为空" }, 400);
       // sms8 链接格式：+447402047169----https://api.sms8.net/...  自动拆出号码和链接
       if (link.includes("----")) {
@@ -92,7 +94,7 @@ export default {
         link = parts.slice(1).join("----").trim();
       }
       const id = crypto.randomUUID().replace(/-/g, "").slice(0, 10);
-      await env.LINKS.put(id, JSON.stringify({ label: label || ("号码" + id), phone, url: link, created: Date.now() }));
+      await env.LINKS.put(id, JSON.stringify({ label: label || ("号码" + id), phone, url: link, expire, created: Date.now() }));
       return json({ ok: true, id });
     }
 
@@ -109,6 +111,13 @@ export default {
   },
 };
 
+// 到期判断：expire 为 YYYY-MM-DD，当天结束前有效；空=永久
+function isExpired(expire) {
+  if (!expire) return false;
+  const end = Date.parse(expire + "T23:59:59Z");
+  if (isNaN(end)) return false;
+  return Date.now() > end;
+}
 function resolveUrl(input) {
   input = (input || "").trim();
   if (!/^https?:\/\//i.test(input) && !input.includes("?")) {
@@ -124,10 +133,11 @@ function html(s, status = 200) {
 }
 
 // 顾客查看页：只显示一个号码的验证码，不含任何 url/token
-function viewPage(id, label, phone) {
+function viewPage(id, label, phone, expire) {
   const esc0 = s => String(s || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const safeLabel = esc0(label);
   const safePhone = esc0(phone);
+  const safeExpire = esc0(expire);
   return `<!DOCTYPE html>
 <html lang="zh-CN"><head>
 <meta charset="UTF-8">
@@ -163,18 +173,27 @@ function viewPage(id, label, phone) {
 <script>
 (function(){
   var ID=${JSON.stringify(id)};
+  var EXPIRE=${JSON.stringify(expire || "")};
   var codeEl=document.getElementById('code'),pillEl=document.getElementById('pill'),metaEl=document.getElementById('meta');
+  var tmr=null;
   function esc(s){return String(s).replace(/[&<>]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;'}[c]})}
+  function showExpired(){
+    if(tmr)clearInterval(tmr);
+    codeEl.textContent='链接已到期';codeEl.className='code empty';
+    pillEl.textContent='已失效';pillEl.className='pill err';
+    metaEl.innerHTML=EXPIRE?('有效期至 '+esc(EXPIRE)+'，已过期'):'';
+  }
   async function q(){
     try{
       var r=await fetch('/c/'+ID,{cache:'no-store'}); var j=await r.json();
+      if(j.expired){showExpired();return}
       if(j.error){pillEl.textContent='暂时无法获取';pillEl.className='pill err';return}
       var d=j.data||{},c=d.code||'';
       if(c){codeEl.textContent=c;codeEl.className='code';pillEl.textContent='已收到验证码';pillEl.className='pill ok';}
       else{codeEl.textContent='等待验证码…';codeEl.className='code empty';pillEl.textContent='等待中';pillEl.className='pill wait';}
       var h='';
       if(d.code_time)h+='收码时间：'+esc(d.code_time)+'<br>';
-      if(d.expired_date)h+='有效期至：'+esc(d.expired_date)+'<br>';
+      if(EXPIRE)h+='有效期至：'+esc(EXPIRE)+'<br>';
       h+='更新于 '+new Date().toLocaleTimeString();
       metaEl.innerHTML=h;
     }catch(e){pillEl.textContent='网络错误';pillEl.className='pill err';}
@@ -191,7 +210,7 @@ function viewPage(id, label, phone) {
     phoneEl.textContent='已复制 ✓';phoneEl.classList.add('copied');
     setTimeout(function(){phoneEl.textContent=t;phoneEl.classList.remove('copied')},800);
   });
-  q();setInterval(q,5000);
+  q();tmr=setInterval(q,5000);
 })();
 </script>
 </body></html>`;
@@ -234,6 +253,9 @@ const PAGE = `<!DOCTYPE html>
   .sub{display:flex;align-items:center;justify-content:space-between;margin-top:6px;font-size:12px;color:var(--muted)}
   .linkrow{display:flex;align-items:center;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
   .lk{flex:1;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .exprow{margin-top:8px}
+  .exp{font-size:12px;color:var(--muted)}
+  .exp.over{color:var(--red);font-weight:600}
   .pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600}
   .pill.ok{background:rgba(39,201,107,.15);color:var(--green)}
   .pill.wait{background:rgba(255,176,46,.15);color:var(--amber)}
@@ -257,6 +279,8 @@ const PAGE = `<!DOCTYPE html>
     <input id="f-label" placeholder="备注名（选填）">
     <label>手机号（选填，粘带 ---- 的链接会自动识别）</label>
     <input id="f-phone" placeholder="+447402047169">
+    <label>有效期至（选填，到期后顾客链接自动失效；不填=永久）</label>
+    <input type="date" id="f-expire">
     <label>API 链接（粘贴完整链接，或只填 token）</label>
     <input id="f-url" placeholder="+44...----https://api.sms8.net/...  或直接粘链接">
     <div style="display:flex;gap:10px;margin-top:12px">
@@ -303,6 +327,7 @@ const PAGE = `<!DOCTYPE html>
     emptyEl.classList.toggle('hide', items.length>0);
     items.forEach(function(it){
       var card=document.createElement('div'); card.className='card';
+      var expTag = it.expire ? ('<span class="exp'+(it.expired?' over':'')+'">'+(it.expired?'已到期 ':'有效期至 ')+esc(it.expire)+'</span>') : '';
       card.innerHTML=
         '<div class="num-head"><span class="num-label">'+esc(it.label)+'</span>'+
         '<button class="btn danger sm" data-del="'+it.id+'">删除</button></div>'+
@@ -311,8 +336,14 @@ const PAGE = `<!DOCTYPE html>
         '<div class="sub"><span class="pill wait" id="pill-'+it.id+'">查询中</span>'+
         '<span id="meta-'+it.id+'"></span></div>'+
         '<div class="linkrow"><span class="lk" id="lk-'+it.id+'">'+location.origin+'/v/'+it.id+'</span>'+
-        '<button class="btn ghost sm" data-copy="'+it.id+'">复制顾客链接</button></div>';
+        '<button class="btn ghost sm" data-copy="'+it.id+'">复制顾客链接</button></div>'+
+        (expTag?'<div class="exprow">'+expTag+'</div>':'');
       listEl.appendChild(card);
+      if(it.expired){
+        var ce=card.querySelector('#code-'+it.id),pe=card.querySelector('#pill-'+it.id);
+        ce.textContent='链接已到期';pe.textContent='已失效';pe.className='pill err';
+        return; // 到期的不再轮询
+      }
       poll(it.id);
       timers[it.id]=setInterval(function(){poll(it.id)},5000);
     });
@@ -365,12 +396,13 @@ const PAGE = `<!DOCTYPE html>
   document.getElementById('save').addEventListener('click',async function(){
     var label=document.getElementById('f-label').value;
     var phone=document.getElementById('f-phone').value.trim();
+    var expire=document.getElementById('f-expire').value;
     var urlv=document.getElementById('f-url').value.trim();
     if(!urlv){alert('请粘贴 API 链接或 token');return}
-    var fd=new FormData(); fd.append('label',label); fd.append('phone',phone); fd.append('url',urlv);
+    var fd=new FormData(); fd.append('label',label); fd.append('phone',phone); fd.append('expire',expire); fd.append('url',urlv);
     var r=await fetch(api('/add'),{method:'POST',body:fd});
     var j=await r.json();
-    if(j.ok){document.getElementById('f-label').value='';document.getElementById('f-phone').value='';document.getElementById('f-url').value='';addbox.classList.add('hide');loadList();}
+    if(j.ok){document.getElementById('f-label').value='';document.getElementById('f-phone').value='';document.getElementById('f-expire').value='';document.getElementById('f-url').value='';addbox.classList.add('hide');loadList();}
     else alert(j.error||'保存失败');
   });
 
